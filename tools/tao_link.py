@@ -1323,6 +1323,7 @@ def trang_tai_len(thong_tin):
         '<meta http-equiv="Content-Security-Policy" content="%s">' % esc(chinh_sach),
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
         '<title>Tải IPA lên</title>',
+        '<link rel="icon" href="data:,">',
         '<meta name="robots" content="noindex, nofollow">',
         '<meta name="referrer" content="no-referrer">',
         '<meta name="format-detection" content="telephone=no">',

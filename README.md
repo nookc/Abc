@@ -106,7 +106,7 @@ Mục này chỉ dành cho trường hợp dự phòng, khi iPhone không chịu
 | Từ nhánh `gh-pages` (đang dùng) | tới 99 MB, vì GitHub chặn file trên 100 MB trong một nhánh | khoảng 900 MB |
 | Từ GitHub Actions | không giới hạn từng file | khoảng 900 MB, vì GitHub Pages giới hạn cả trang 1 GB |
 
-Muốn dùng mức thứ hai: vào **Settings**, **Pages**, ở mục **Source** đổi thành **GitHub Actions**. Rồi vào tab **Actions**, chọn **Tạo link tải IPA**, bấm **Run workflow**. Từ đó mỗi lượt chạy có thêm bước **Đăng trang**. Muốn quay lại: đổi **Source** về **Deploy from a branch**, nhánh **gh-pages**, **/ (root)**.
+Muốn dùng mức thứ hai: vào **Settings**, **Pages**, ở mục **Source** đổi thành **GitHub Actions**. Rồi vào tab **Actions**, chọn **Tạo link tải IPA**, bấm **Run workflow**. Từ đó mỗi lượt chạy có thêm bước **Đăng trang**. Muốn quay lại: đổi **Source** về **Deploy from a branch**, nhánh **gh-pages**, **/ (root)**, rồi cũng bấm **Run workflow**.
 
 File nào vượt mức thì máy không chép, vẫn dùng link Releases cho file đó và ghi cảnh báo trong tab Actions. GitHub Pages còn giới hạn lưu lượng khoảng 100 GB mỗi tháng.
 

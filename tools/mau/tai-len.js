@@ -49,9 +49,10 @@
   function LoiDung(loiChu, link) { this.loiChu = loiChu; this.link = link || ""; }
 
   // ---------------------------------------------------------------- GitHub API
-  function goi(cach, duong, than) {
+  // khach = true: gọi không kèm token (GitHub cho ai cũng đọc được phần công khai, nhưng chỉ 60 lần mỗi giờ)
+  function goi(cach, duong, than, khach) {
     var dau = { "Accept": "application/vnd.github+json" };
-    if (token) { dau["Authorization"] = "Bearer " + token; }
+    if (token && !khach) { dau["Authorization"] = "Bearer " + token; }
     var tuy = { method: cach, headers: dau };
     if (than !== undefined && than !== null) {
       dau["Content-Type"] = "application/json";
@@ -479,7 +480,10 @@
       v.luc = Date.now();
       v.lucDang = 0;
       v.lucXong = 0;
-      v.xemRun = true;
+      v.lucMatNhanh = 0;
+      v.dem = 0;
+      v.runCuoi = null;
+      v.xemRun = "token";      // cách xem lượt chạy: "token", "khach" (không kèm token) hoặc "tat" (không xem được)
       return v;
     });
   }
@@ -523,17 +527,25 @@
   }
 
   // ---------------------------------------------------------------- theo dõi GitHub xử lý
+  // Tìm lượt chạy của GitHub Actions đang xử lý file này. Token không được xem thì thử xem như khách.
   function timRun(v) {
-    if (!v.xemRun) { return Promise.resolve(null); }
-    return goi("GET", KHO + "/actions/workflows/" + C.tep_nhan + "/runs?per_page=20").then(function (r) {
-      if (r.ma === 401 || r.ma === 403 || r.ma === 404) { v.xemRun = false; return null; }
-      if (r.ma !== 200 || !r.kq || !Array.isArray(r.kq.workflow_runs)) { return null; }
-      var ten = "Tải lên " + v.nhanh, ds = r.kq.workflow_runs, i;
-      for (i = 0; i < ds.length; i++) {
-        if ((ds[i].display_title === ten || ds[i].name === ten) && !v.runCu[ds[i].id]) { return ds[i]; }
+    if (v.xemRun === "tat") { return Promise.resolve(null); }
+    var khach = v.xemRun === "khach";
+    if (khach && v.dem % 7 !== 1) { return Promise.resolve(v.runCuoi); }      // khách thì hỏi thưa để không hết lượt
+    return goi("GET", KHO + "/actions/workflows/" + C.tep_nhan + "/runs?per_page=20", null, khach).then(function (r) {
+      if (r.ma === 401 || r.ma === 403 || r.ma === 404 || r.ma === 429) {
+        v.xemRun = khach ? "tat" : "khach";
+        v.dem = 0;
+        return null;
       }
-      return null;
-    }, function () { return null; });
+      if (r.ma !== 200 || !r.kq || !Array.isArray(r.kq.workflow_runs)) { return v.runCuoi; }
+      var ten = "Tải lên " + v.nhanh, ds = r.kq.workflow_runs, i;
+      v.runCuoi = null;
+      for (i = 0; i < ds.length; i++) {
+        if ((ds[i].display_title === ten || ds[i].name === ten) && !v.runCu[ds[i].id]) { v.runCuoi = ds[i]; break; }
+      }
+      return v.runCuoi;
+    }, function () { return v.runCuoi; });
   }
   function timRelease(v) {
     // xem danh sách thay vì hỏi thẳng theo tên bản: lúc bản chưa có, hỏi thẳng sẽ ra lỗi 404 đầy bảng lỗi của trình duyệt
@@ -546,8 +558,8 @@
     }, function () { return null; });
   }
   // Lý do lỗi do máy ghi lại trong lượt chạy
-  function lyDoLoi(run) {
-    return goi("GET", KHO + "/actions/runs/" + run.id + "/jobs").then(function (r) {
+  function lyDoLoi(run, khach) {
+    return goi("GET", KHO + "/actions/runs/" + run.id + "/jobs", null, khach).then(function (r) {
       var ds = (r.ma === 200 && r.kq && r.kq.jobs) || [], job = null, i;
       for (i = 0; i < ds.length; i++) { if (ds[i].conclusion === "failure") { job = ds[i]; break; } }
       job = job || ds[0];
@@ -556,7 +568,7 @@
       if (typeof job.check_run_url === "string" && job.check_run_url.indexOf(C.api + "/") === 0) {
         duong = job.check_run_url.substring(C.api.length) + "/annotations";
       }
-      return goi("GET", duong).then(function (a) {
+      return goi("GET", duong, null, khach).then(function (a) {
         var chuThich = (a.ma === 200 && Array.isArray(a.kq)) ? a.kq : [], k, m;
         for (k = 0; k < chuThich.length; k++) {
           m = String(chuThich[k].message || "");
@@ -695,9 +707,14 @@
     function vong() {
       hen = null;
       if (!conSong()) { return; }
-      Promise.all([timRun(v), timRelease(v)]).then(function (kq) {
+      v.dem++;
+      var viecHoi = [timRun(v), timRelease(v)];
+      // Không xem được lượt chạy: dựa vào nhánh tạm. Máy xoá nhánh đó khi đăng xong hoặc khi file không dùng được.
+      if (v.xemRun === "tat" && v.dem % 4 === 0) { viecHoi.push(conNhanh(v)); }
+      Promise.all(viecHoi).then(function (kq) {
         if (!conSong()) { return; }
         var run = kq[0], rl = kq[1], l = rl ? tachLink(rl.body) : null, luc = Date.now();
+        if (kq.length > 2 && kq[2] === false) { v.lucMatNhanh = v.lucMatNhanh || luc; }
         if (rl && l.co) { hoanTat(rl, l); return; }
         if (rl) {
           datBuoc(2, "xong"); datBuoc(3, "dang"); datThanh(0.97);
@@ -710,7 +727,8 @@
           }
         } else if (run && run.status === "completed" && run.conclusion !== "success") {
           v.runCu[run.id] = true;
-          Promise.all([lyDoLoi(run), conNhanh(v)]).then(function (x) {
+          v.runCuoi = null;
+          Promise.all([lyDoLoi(run, v.xemRun === "khach"), conNhanh(v)]).then(function (x) {
             if (conSong()) { dungLai(x[0] || "GitHub không xử lý được file này.", run.html_url || linkActions, x[1]); }
           });
           return;
@@ -724,9 +742,12 @@
           chu($("chu-tien-do"), "GitHub đang ghép file và kiểm tra...");
         } else if (run) {
           chu($("chu-tien-do"), "GitHub đã nhận, đang xếp hàng chờ xử lý...");
-        } else if (v.xemRun && luc - v.luc > 3 * 60000) {
+        } else if (v.xemRun !== "tat" && luc - v.luc > 3 * 60000) {
           dungLai("GitHub chưa bắt đầu xử lý file sau 3 phút. Mở tab Actions của kho xem Actions có đang bật không, rồi bấm Thử lại.",
                   linkActions, true);
+          return;
+        } else if (v.lucMatNhanh && luc - v.lucMatNhanh > 30000) {
+          dungLai("GitHub không đăng được file này. Mở tab Actions của kho để xem lý do.", linkActions, false);
           return;
         }
         if (luc - v.luc > 30 * 60000) {
