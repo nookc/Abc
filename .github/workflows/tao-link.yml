@@ -1,0 +1,73 @@
+name: Tạo link tải IPA
+
+# Chạy khi: đăng/sửa/xoá một release, sửa cấu hình, hoặc bấm "Run workflow".
+on:
+  release:
+    types: [published, edited, unpublished, deleted]
+  push:
+    branches: [main, master]
+    paths:
+      - "cau-hinh.json"
+      - "tools/**"
+      - ".github/workflows/tao-link.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+# Mỗi lúc chỉ một lượt dựng trang; lượt "nhận file" thì không phải xếp hàng.
+concurrency:
+  group: ${{ github.event_name == 'release' && format('nhan-{0}', github.run_id) || 'tao-link' }}
+  cancel-in-progress: false
+
+jobs:
+  # Sự kiện release chạy trên tag, mà tag cũ thì mang bản code cũ.
+  # Vì vậy bước này chỉ gọi lại chính workflow này trên nhánh chính, nơi luôn có bản code mới nhất.
+  nhan:
+    name: Nhận file mới
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Gọi bước tạo link trên nhánh chính
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NHANH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          tep="${GITHUB_WORKFLOW_REF%%@*}"
+          tep="${tep##*/}"
+          nhanh="${NHANH:-main}"
+          curl --fail-with-body --silent --show-error --retry 3 -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/${tep}/dispatches" \
+            -d "{\"ref\":\"${nhanh}\"}"
+          echo "Đã gọi bước tạo link trên nhánh ${nhanh}."
+
+  tao:
+    name: Đọc IPA, dựng trang, ghi link
+    if: github.event_name != 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write   # lưu nhánh ipa-data và gh-pages, ghi link vào mô tả release
+      pages: write      # xem cấu hình Pages, nhắc GitHub dựng lại trang khi cần
+    steps:
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Đọc IPA, dựng trang và ghi link
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SITE_URL: ${{ vars.SITE_URL }}
+        run: |
+          if [ ! -f tools/tao_link.py ]; then
+            echo "::error::Repo thiếu thư mục tools. Hãy up đủ các file rồi chạy lại."
+            exit 1
+          fi
+          python3 tools/tao_link.py tao
