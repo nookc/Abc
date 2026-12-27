@@ -35,6 +35,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 import zlib
@@ -105,6 +106,11 @@ def dung_luong(so_byte):
     if n >= 1024 ** 2:
         return ("%.1f" % (n / 1024 ** 2)).replace(".", ",") + " MB"
     return ("%.0f" % max(1.0, n / 1024)) + " KB"
+
+
+def url_ascii(url):
+    """Đổi dấu cách và chữ có dấu trong link thành dạng %XX (link đã mã hoá sẵn thì giữ nguyên)."""
+    return urllib.parse.quote(str(url), safe="%/:=&?~#+!$,;'@()*[]-._")
 
 
 def lam_duong_dan(chuoi, mac_dinh="ung-dung"):
@@ -600,7 +606,7 @@ class GitHub:
         if url:
             try:
                 tl = urllib.request.urlopen(
-                    urllib.request.Request(url, headers={"User-Agent": "tai-ipa"}), timeout=120)
+                    urllib.request.Request(url_ascii(url), headers={"User-Agent": "tai-ipa"}), timeout=120)
             except urllib.error.HTTPError as e:
                 if e.code not in (401, 403, 404):
                     raise
@@ -620,7 +626,7 @@ class GitHub:
                 if not dich_moi:
                     raise LoiGitHub("GitHub trả về lỗi %s khi tải file" % e.code)
                 tl = urllib.request.urlopen(
-                    urllib.request.Request(dich_moi, headers={"User-Agent": "tai-ipa"}), timeout=120)
+                    urllib.request.Request(url_ascii(dich_moi), headers={"User-Agent": "tai-ipa"}), timeout=120)
         tong = 0
         with tl, open(dich, "wb") as f:
             while True:
@@ -1297,7 +1303,7 @@ def dung_trang(cac_ung_dung, site, cau_hinh, kho, dich, gh=None, ten_mien=None):
                 (tm_ban / "icon.png").write_bytes(icon_png_thay_the(tt))
 
             # link tới file IPA: mặc định là link của GitHub Releases
-            m["url_ipa"] = a["browser_download_url"]
+            m["url_ipa"] = url_ascii(a["browser_download_url"])
             if (cau_hinh.get("ipa_trong_trang") and m["la_moi_nhat"] and gh is not None
                     and isinstance(a.get("size"), int)):
                 if a["size"] > GIOI_HAN_TEP_GIT:
