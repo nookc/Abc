@@ -122,6 +122,14 @@ def md(chuoi):
     return re.sub(r"\s+", " ", s).strip()
 
 
+def _so_thuc_tu_bien(ten, mac_dinh):
+    """Đọc một số từ biến môi trường (chỉ dùng khi chạy thử để rút ngắn thời gian chờ)."""
+    try:
+        return float(os.environ.get(ten) or mac_dinh)
+    except ValueError:
+        return float(mac_dinh)
+
+
 def phien_ban_day_du(tt):
     v = str(tt.get("phien_ban") or "").strip()
     b = str(tt.get("build") or "").strip()
@@ -430,7 +438,7 @@ def doc_ipa(duong_dan):
             raise LoiIPA("file IPA bị hỏng: %s" % e)
         tep_plist = None
         for t in ten_tep:
-            if re.match(r"(?i)^payload/[^/]+\.app/Info\.plist$", t):
+            if re.match(r"(?i)^(?:\./)?payload/[^/]+\.app/Info\.plist$", t):
                 tep_plist = t
                 break
         if not tep_plist:
@@ -827,6 +835,12 @@ def _doc_asset_moi(gh, kho, asset):
     return kho.ghi(asset, tt, icon)
 
 
+def luc_dang(m):
+    """Thời điểm một bản tới tay người dùng: lúc up file hoặc lúc đăng release, lấy mốc muộn hơn."""
+    a, rl = m["asset"], m["release"]
+    return max(str(a.get("created_at") or a.get("updated_at") or ""), str(rl.get("published_at") or ""))
+
+
 def xep_ung_dung(muc, cau_hinh):
     """Gom các bản theo bundle id. Trả về danh sách ứng dụng, mới nhất đứng đầu."""
     theo_id = {}
@@ -836,7 +850,7 @@ def xep_ung_dung(muc, cau_hinh):
         theo_id.setdefault(m["tt"]["bundle_id"], []).append(m)
 
     def khoa(m):
-        return (m["asset"].get("created_at") or m["asset"].get("updated_at") or "", m["asset"]["id"])
+        return (luc_dang(m), m["asset"]["id"])
 
     rieng = {str(k).strip().lower(): v for k, v in (cau_hinh.get("duong_dan") or {}).items()}
     da_dung = {"v", "assets"}
@@ -1149,7 +1163,7 @@ def trang_cai_dat(m, ung_dung, site, cau_hinh, la_trang_app, url_trang, ten_icon
     tb = tt.get("thiet_bi") or []
     if tb:
         hang.append(("Chạy trên", " và ".join({1: "iPhone", 2: "iPad"}[x] for x in tb if x in (1, 2))))
-    ngay = ngay_vn(a.get("created_at") or a.get("updated_at") or rl.get("published_at"))
+    ngay = ngay_vn(luc_dang(m))
     if ngay:
         hang.append(("Cập nhật", esc(ngay)))
     if het_han:
@@ -1192,8 +1206,7 @@ def trang_cai_dat(m, ung_dung, site, cau_hinh, la_trang_app, url_trang, ten_icon
                 if x["release"].get("prerelease"):
                     nhan += ", bản thử nghiệm"
                 p.append('<li><a href="../v/%d/"><span>%s</span><span class="phu">%s</span></a></li>'
-                         % (x["asset"]["id"], esc(nhan),
-                            esc(ngay_vn(x["asset"].get("created_at") or x["asset"].get("updated_at")))))
+                         % (x["asset"]["id"], esc(nhan), esc(ngay_vn(luc_dang(x)))))
             p.append('</ul></section>')
     if cau_hinh.get("hien_danh_sach"):
         p.append('<p class="chan"><a href="%s">Tất cả ứng dụng</a></p>' % goc)
@@ -1222,7 +1235,7 @@ def trang_danh_sach(cac_ung_dung, cau_hinh):
                      '<span><b>%s</b><span class="phu">Phiên bản %s, cập nhật %s</span></span></a></li>'
                      % (esc(u["duong_dan"]), esc(u["duong_dan"]), esc(m["ten_icon"]),
                         esc(tt.get("ten") or tt["bundle_id"]), esc(phien_ban_day_du(tt)),
-                        esc(ngay_vn(m["asset"].get("created_at") or m["asset"].get("updated_at")))))
+                        esc(ngay_vn(luc_dang(m)))))
         p.append('</ul>')
     p.append('</main>')
     return _khung(cau_hinh["tieu_de"], "Link cài đặt ứng dụng cho iPhone và iPad.", "\n".join(p))
@@ -1437,8 +1450,7 @@ def khoi_ghi_chu(cac_muc, site, tinh_trang, url_lan_chay=None):
             d.append(DONG_TRANG_RIENG + url_ban)
         else:
             d.append(DONG_TRANG_RIENG + url_ban)
-            d.append("- Trang cài đặt chung đang là bản %s: %s"
-                     % (md(phien_ban_day_du(m["ban_moi_nhat"]["tt"])), url_app))
+            d.append("- Đã có bản mới hơn. Trang cài đặt chung (luôn là bản mới nhất): %s" % url_app)
         if cc.get("loai"):
             dong = "- Kiểu ký: %s" % TEN_LOAI.get(cc["loai"], cc["loai"])
             if cc.get("het_han"):
@@ -1491,6 +1503,8 @@ def cap_nhat_release(gh, cac_release, khoi_theo_id, giu_link_cu=False):
     giu_link_cu: release nào đã có link từ lần trước thì để nguyên (dùng khi báo lỗi).
     """
     da_sua = 0
+    da_goi = 0
+    nghi = _so_thuc_tu_bien("TAI_IPA_NGHI_GHI", 1.0)
     da_xem = set()
     for rl in cac_release:
         if not isinstance(rl, dict) or rl.get("draft"):
@@ -1506,6 +1520,9 @@ def cap_nhat_release(gh, cac_release, khoi_theo_id, giu_link_cu=False):
         moi = go_ghi_chu(cu) if khoi == "" else ghep_ghi_chu(cu, khoi)
         if moi == cu:
             continue
+        if da_goi:
+            time.sleep(nghi)        # GitHub khuyên cách nhau khoảng 1 giây giữa các lần ghi
+        da_goi += 1
         ma, kq = gh.goi("PATCH", "/repos/%s/releases/%s" % (gh.repo, rid), {"body": moi})
         if ma == 200:
             da_sua += 1
@@ -1543,13 +1560,6 @@ def _url_lan_chay():
         return "%s/%s/actions/runs/%s" % (may_chu.rstrip("/"), os.environ["GITHUB_REPOSITORY"],
                                           os.environ["GITHUB_RUN_ID"])
     return None
-
-
-def _so_thuc_tu_bien(ten, mac_dinh):
-    try:
-        return float(os.environ.get(ten) or mac_dinh)
-    except ValueError:
-        return float(mac_dinh)
 
 
 def lenh_tao(dich):
@@ -1617,7 +1627,18 @@ def lenh_tao(dich):
         loi = khoi_ghi_chu([], site, "loi", _url_lan_chay())
         da_sua = cap_nhat_release(gh, cac_release, {rid: loi for rid in theo_rl}, giu_link_cu=True)
     else:
-        ke_hoach = {rid: khoi_ghi_chu(cac_muc, site, ket_qua) for rid, cac_muc in theo_rl.items()}
+        than_cu = {str(rl.get("id")): (rl.get("body") or "") for rl in cac_release}
+        ke_hoach = {}
+        for rid, cac_muc in theo_rl.items():
+            if ket_qua == "cho":
+                # Trang mới chưa lên nhưng trang cũ vẫn chạy: release nào đã có đúng link thì để yên,
+                # chỉ release mới hoặc vừa đổi mới kèm lời nhắc chờ.
+                binh_thuong = khoi_ghi_chu(cac_muc, site, "bat")
+                cu = than_cu.get(rid, "")
+                ke_hoach[rid] = binh_thuong if ghep_ghi_chu(cu, binh_thuong) == cu \
+                    else khoi_ghi_chu(cac_muc, site, "cho")
+            else:
+                ke_hoach[rid] = khoi_ghi_chu(cac_muc, site, ket_qua)
         # release không còn file .ipa nào mà vẫn mang đoạn link cũ: gỡ đoạn đó đi
         for rl in cac_release:
             rid = str(rl.get("id"))
