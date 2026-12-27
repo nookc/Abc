@@ -1,0 +1,41 @@
+name: Nhận IPA tải lên
+run-name: Tải lên ${{ github.event.client_payload.nhanh || inputs.nhanh }}
+
+# Trang tải lên (…/tai-len/) lưu file thành nhiều khúc trong một nhánh tạm tai-len/<mã> rồi gọi việc này.
+# Việc này ghép file, kiểm tra, đăng thành một release, rồi gọi "Tạo link tải IPA".
+on:
+  repository_dispatch:
+    types: [tai-len]
+  workflow_dispatch:
+    inputs:
+      nhanh:
+        description: "Tên nhánh tạm chứa file tải lên (dạng tai-len/...)"
+        required: true
+        type: string
+
+permissions: {}
+
+# Cùng một file mà bị gọi hai lần thì lượt sau chờ lượt trước xong (rồi thấy đã đăng và dừng).
+concurrency:
+  group: tai-len-${{ github.event.client_payload.nhanh || inputs.nhanh }}
+  cancel-in-progress: false
+
+jobs:
+  nhan:
+    name: Ghép file, kiểm tra và đăng
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write   # đọc nhánh tạm, tạo release, xoá nhánh tạm
+      actions: write    # gọi việc tạo link
+    steps:
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Ghép file và đăng
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NHANH_TAI_LEN: ${{ github.event.client_payload.nhanh || inputs.nhanh }}
+        run: python3 tools/nhan_tai_len.py

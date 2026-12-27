@@ -1,9 +1,11 @@
 name: Tạo link tải IPA
 
-# Chạy khi: đăng/sửa/xoá một release, sửa cấu hình, hoặc bấm "Run workflow".
+# Chạy khi: đăng/sửa/xoá một release, trang tải lên yêu cầu dựng lại, sửa cấu hình, hoặc bấm "Run workflow".
 on:
   release:
     types: [published, edited, unpublished, deleted]
+  repository_dispatch:
+    types: [dung-lai]
   push:
     branches: [main, master]
     paths:
@@ -55,6 +57,9 @@ jobs:
     permissions:
       contents: write   # lưu nhánh ipa-data và gh-pages, ghi link vào mô tả release
       pages: write      # xem cấu hình Pages, nhắc GitHub dựng lại trang khi cần
+    outputs:
+      kieu: ${{ steps.tao.outputs.kieu }}
+      ghi_chu: ${{ steps.tao.outputs.ghi_chu }}
     steps:
       - name: Lấy mã nguồn
         uses: actions/checkout@v6
@@ -62,6 +67,7 @@ jobs:
           persist-credentials: false
 
       - name: Đọc IPA, dựng trang và ghi link
+        id: tao
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SITE_URL: ${{ vars.SITE_URL }}
@@ -71,3 +77,49 @@ jobs:
             exit 1
           fi
           python3 tools/tao_link.py tao
+
+      # Hai phần dưới chỉ chạy khi trong Settings, mục Pages đang chọn nguồn "GitHub Actions"
+      # (cách dành cho việc chép file IPA lớn vào trang). Bình thường trang đã được đăng xong ở bước trên.
+      - name: Đóng gói trang (chỉ khi Pages nhận trang từ GitHub Actions)
+        if: steps.tao.outputs.kieu == 'actions'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  dang:
+    name: Đăng trang (chỉ khi Pages nhận trang từ GitHub Actions)
+    needs: tao
+    if: needs.tao.outputs.kieu == 'actions'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write   # ghi link vào mô tả release
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.dang.outputs.page_url }}
+    steps:
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Đăng lên GitHub Pages
+        id: dang
+        uses: actions/deploy-pages@v5
+
+      - name: Ghi link vào mục Releases
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          GHI_CHU: ${{ needs.tao.outputs.ghi_chu }}
+        run: python3 tools/tao_link.py ghi
+
+      - name: Báo lỗi vào mục Releases
+        if: failure() && steps.dang.outcome == 'failure'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SITE_URL: ${{ vars.SITE_URL }}
+          GHI_CHU: ${{ needs.tao.outputs.ghi_chu }}
+        run: python3 tools/tao_link.py ghi --loi

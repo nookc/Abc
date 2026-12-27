@@ -1,0 +1,76 @@
+<main class="trang tl">
+<header class="dau dau-ds"><h1>Tải IPA lên</h1></header>
+<p class="phu">Chọn file .ipa đã ký. Máy tự đăng và tạo link cài đặt, bạn không cần mở GitHub.</p>
+
+<noscript><p class="luu-y do">Trang này cần bật JavaScript.</p></noscript>
+
+<section id="khoi-token" hidden>
+<h2>Kết nối với GitHub (làm một lần)</h2>
+<ol class="cach-lam">
+<li>Mở <a id="link-tao-token" href="#" target="_blank" rel="noopener">trang tạo token của GitHub</a>. Tên, thời hạn và quyền đã được điền sẵn.</li>
+<li>Ở mục <b>Repository access</b>, chọn <b>Only select repositories</b> rồi chọn đúng kho <b id="ten-kho"></b>. Đừng chọn All repositories.</li>
+<li>Ở mục <b>Permissions</b> phải có dòng <b>Contents</b> với quyền <b>Read and write</b>. Nếu chưa có: bấm <b>Add permissions</b>, chọn Contents, rồi đổi thành Read and write.</li>
+<li>Bấm <b>Generate token</b> ở cuối trang, rồi sao chép dòng chữ bắt đầu bằng <code>github_pat_</code>.</li>
+<li>Dán vào ô dưới đây và bấm Lưu token.</li>
+</ol>
+<form id="form-token" autocomplete="off">
+<label class="nhan" for="o-token">Token</label>
+<input class="o" id="o-token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_...">
+<label class="chon"><input type="checkbox" id="nho-token" checked> <span>Nhớ token trên trình duyệt này</span></label>
+<button class="nut" id="nut-luu-token" type="submit">Lưu token</button>
+<p class="loi" id="loi-token" role="alert" hidden></p>
+</form>
+<p class="phu nho">Token là chìa khoá cho phép trang này ghi vào kho <span id="ten-kho-2"></span>. Nó chỉ nằm trong trình duyệt của bạn và chỉ được gửi tới GitHub. Đừng đưa token cho người khác.</p>
+</section>
+
+<section id="khoi-tai" hidden>
+<label class="tha" id="vung-tha" for="o-tep">
+<input id="o-tep" type="file">
+<b id="tha-chinh">Chọn file .ipa</b>
+<span class="phu" id="tha-phu">hoặc kéo thả file vào đây. Tối đa 2 GB.</span>
+</label>
+
+<div id="khoi-chi-tiet" hidden>
+<label class="nhan" for="o-ghi-chu">Ghi chú cho bản này (không bắt buộc)</label>
+<textarea class="o" id="o-ghi-chu" rows="2" maxlength="2000"></textarea>
+<label class="chon"><input type="checkbox" id="o-thu-nghiem"> <span>Bản thử nghiệm (không thay trang cài đặt chính)</span></label>
+<button class="nut" id="nut-tai" type="button">Tải lên</button>
+</div>
+
+<div id="khoi-tien-do" hidden>
+<div class="thanh" id="thanh" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Tiến độ tải lên"><i id="thanh-chay"></i></div>
+<p id="chu-tien-do" aria-live="polite"></p>
+<ol class="cac-buoc">
+<li id="buoc-1">Gửi file lên GitHub</li>
+<li id="buoc-2">Ghép file và kiểm tra</li>
+<li id="buoc-3">Tạo link cài đặt</li>
+</ol>
+<p class="phu nho" id="nhac-mo-trang">Giữ trang này mở cho tới khi gửi file xong.</p>
+</div>
+
+<div class="luu-y do" id="khoi-loi" role="alert" hidden>
+<p id="chu-loi"></p>
+<p id="loi-them" hidden><a id="link-loi" href="#" target="_blank" rel="noopener">Xem chi tiết trên GitHub</a></p>
+<button class="nut" id="nut-thu-lai" type="button">Thử lại</button>
+</div>
+
+<div class="luu-y" id="khoi-xong" hidden>
+<p><b id="xong-ten"></b></p>
+<div id="xong-link"></div>
+<button class="nut" id="nut-file-khac" type="button">Tải file khác lên</button>
+</div>
+</section>
+
+<section id="khoi-ds" hidden>
+<h2>Đã đăng</h2>
+<ul class="ds-dang" id="ds-dang"></ul>
+<p class="phu" id="ds-trong" hidden>Chưa có bản nào.</p>
+<p class="loi" id="loi-ds" role="alert" hidden></p>
+</section>
+
+<p class="chan tl-chan">
+<a id="link-trang" href="../">Trang danh sách ứng dụng</a>
+<a id="link-form" href="#" target="_blank" rel="noopener">Tải lên bằng trang của GitHub</a>
+<button class="lien-ket" id="nut-quen" type="button" hidden>Quên token trên máy này</button>
+</p>
+</main>

@@ -13,6 +13,12 @@ Lệnh này làm lần lượt:
   3. đẩy trang lên nhánh gh-pages (GitHub Pages lấy trang từ nhánh này) và chờ trang lên;
   4. ghi các link vào phần mô tả của từng release.
 
+Nếu trong Settings, mục Pages đang chọn nguồn "GitHub Actions" thì bước 3 và 4 do
+workflow làm (đóng gói _site, deploy-pages), rồi gọi:
+
+    python3 tools/tao_link.py ghi          # ghi link sau khi trang đã đăng xong
+    python3 tools/tao_link.py ghi --loi    # báo lỗi nếu đăng trang hỏng
+
 Chỉ dùng thư viện có sẵn của Python, cộng thư viện vẽ mã QR "segno" để sẵn
 trong tools/vendor (giấy phép BSD, xem tools/vendor/segno/LICENSE).
 """
@@ -54,7 +60,9 @@ CUOI_KHOI = "<!-- tai-ipa:cuoi -->"
 GIO_VN = dt.timezone(dt.timedelta(hours=7))
 GIOI_HAN_TEP_NHO = 8 * 1024 * 1024        # Info.plist, icon, mobileprovision
 GIOI_HAN_TRANG = 900 * 1024 * 1024         # tổng dung lượng IPA chép vào trang
-GIOI_HAN_TEP_GIT = 95 * 1024 * 1024        # GitHub không nhận file trên 100 MB trong một nhánh
+GIOI_HAN_TEP_GIT = 99 * 1024 * 1024        # GitHub chặn file trên 100 MB trong một nhánh
+KHUC_TAI_LEN = 8 * 1024 * 1024             # trang tải lên chia file thành các khúc, lớn nhất cỡ này
+TAI_LEN_TOI_DA = 2 * 1024 ** 3 - 1         # GitHub Releases nhận mỗi file dưới 2 GB
 CHO_TRANG_LEN = 300                        # chờ GitHub dựng trang tối đa bấy nhiêu giây
 
 
@@ -640,6 +648,32 @@ class GitHub:
             raise LoiGitHub("tải thiếu dữ liệu (%d/%d byte)" % (tong, can))
         return tong
 
+    def tai_len_asset(self, upload_url, ten, duong_dan):
+        """Gửi một file vào release (đính kèm). Trả về thông tin asset GitHub trả lại."""
+        goc = str(upload_url).split("{")[0]
+        u = urllib.parse.urlsplit(goc + "?name=" + urllib.parse.quote(ten, safe=""))
+        co = os.path.getsize(duong_dan)
+        lop = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        ket_noi = lop(u.netloc, timeout=600, blocksize=1024 * 1024)
+        try:
+            with open(duong_dan, "rb") as f:
+                ket_noi.request("POST", u.path + "?" + u.query, body=f, headers=self._dau_de({
+                    "Content-Type": "application/octet-stream", "Content-Length": str(co)}))
+                tl = ket_noi.getresponse()
+                tho = tl.read()
+        except (http.client.HTTPException, OSError) as e:
+            raise LoiGitHub("không gửi được file lên GitHub: %s" % e)
+        finally:
+            ket_noi.close()
+        try:
+            kq = json.loads(tho.decode("utf-8")) if tho.strip() else {}
+        except ValueError:
+            kq = {"message": tho.decode("utf-8", "replace")[:300]}
+        if tl.status != 201 or not isinstance(kq, dict):
+            raise LoiGitHub("GitHub không nhận file (lỗi %s: %s)" % (
+                tl.status, kq.get("message") if isinstance(kq, dict) else kq))
+        return kq
+
 
 # --------------------------------------------------------------------------
 # Kho dữ liệu: nhánh ipa-data lưu thông tin đã đọc của từng IPA
@@ -859,7 +893,7 @@ def xep_ung_dung(muc, cau_hinh):
         return (luc_dang(m), m["asset"]["id"])
 
     rieng = {str(k).strip().lower(): v for k, v in (cau_hinh.get("duong_dan") or {}).items()}
-    da_dung = {"v", "assets"}
+    da_dung = {"v", "assets", "tai-len"}
     ung_dung = []
     for bundle_id in sorted(theo_id):
         cac_ban = sorted(theo_id[bundle_id], key=khoa, reverse=True)
@@ -891,6 +925,7 @@ CAU_HINH_MAC_DINH = {
     "hien_danh_sach": True,
     "duong_dan": {},
     "ipa_trong_trang": False,
+    "trang_tai_len": True,
 }
 
 
@@ -912,6 +947,8 @@ def doc_cau_hinh(tep):
         ch["hien_danh_sach"] = doc["hien_danh_sach"]
     if isinstance(doc.get("ipa_trong_trang"), bool):
         ch["ipa_trong_trang"] = doc["ipa_trong_trang"]
+    if isinstance(doc.get("trang_tai_len"), bool):
+        ch["trang_tai_len"] = doc["trang_tai_len"]
     if isinstance(doc.get("duong_dan"), dict):
         ch["duong_dan"] = {str(k): str(v) for k, v in doc["duong_dan"].items()
                            if isinstance(v, str) and v.strip()}
@@ -922,8 +959,9 @@ def trang_thai_pages(gh):
     """Hỏi GitHub xem Pages đang đặt thế nào.
 
     Trả về (trạng thái, địa chỉ trang hoặc None, tên miền riêng hoặc None). Trạng thái:
-      "bat"        đã bật và lấy trang từ nhánh gh-pages (đúng)
-      "sai-nguon"  đã bật nhưng lấy trang từ chỗ khác (nhánh khác, thư mục khác, hoặc GitHub Actions)
+      "bat"        đã bật và lấy trang từ nhánh gh-pages (cách mặc định)
+      "actions"    đã bật và nhận trang do GitHub Actions đăng lên (cách dành cho file lớn)
+      "sai-nguon"  đã bật nhưng lấy trang từ nhánh hoặc thư mục khác
       "tat"        chưa bật
       "khong-ro"   không hỏi được
     """
@@ -931,10 +969,12 @@ def trang_thai_pages(gh):
     if ma == 200 and isinstance(kq, dict):
         dia_chi = kq.get("html_url") if isinstance(kq.get("html_url"), str) else None
         ten_mien = kq.get("cname") if isinstance(kq.get("cname"), str) and kq.get("cname").strip() else None
+        ten_mien = ten_mien.strip() if ten_mien else None
+        if kq.get("build_type") == "workflow":
+            return "actions", dia_chi, ten_mien
         nguon = kq.get("source") if isinstance(kq.get("source"), dict) else {}
-        dung = (kq.get("build_type") != "workflow" and nguon.get("branch") == NHANH_TRANG
-                and nguon.get("path") in ("/", "", None))
-        return ("bat" if dung else "sai-nguon"), dia_chi, (ten_mien.strip() if ten_mien else None)
+        dung = nguon.get("branch") == NHANH_TRANG and nguon.get("path") in ("/", "", None)
+        return ("bat" if dung else "sai-nguon"), dia_chi, ten_mien
     if ma == 404:
         return "tat", None, None
     return "khong-ro", None, None
@@ -1256,6 +1296,44 @@ def trang_404(cau_hinh, site):
     return _khung("Không tìm thấy trang", "Link không tồn tại.", than)
 
 
+def trang_tai_len(thong_tin):
+    """Trang tải IPA lên thẳng từ trình duyệt.
+
+    Trang dùng token do chủ repo dán vào (chỉ lưu trong trình duyệt của họ) để gửi file lên GitHub
+    theo từng khúc; workflow tai-len.yml ghép lại và đăng. thong_tin: cấu hình đưa cho phần JS.
+    """
+    doan_cau_hinh = "window.TAI_IPA = %s;" % json.dumps(thong_tin, ensure_ascii=False).replace("</", "<\\/")
+    doan_chinh = _mau("tai-len.js")
+
+    def bam(doan):
+        return "'sha256-%s'" % base64.b64encode(hashlib.sha256(doan.encode("utf-8")).digest()).decode("ascii")
+
+    # Trang này giữ token của chủ repo, nên khoá chặt: chỉ đúng hai đoạn mã dưới đây được chạy,
+    # và trang chỉ được phép nói chuyện với máy chủ API của GitHub.
+    u = urllib.parse.urlsplit(str(thong_tin.get("api") or ""))
+    nguon_api = "%s://%s" % (u.scheme, u.netloc)
+    chinh_sach = ("default-src 'none'; script-src %s %s; style-src 'unsafe-inline'; connect-src %s; "
+                  "img-src 'self' data:; base-uri 'none'; form-action 'none'"
+                  % (bam(doan_cau_hinh), bam(doan_chinh), nguon_api))
+    dau = [
+        '<!doctype html>',
+        '<html lang="vi">',
+        '<head>',
+        '<meta charset="utf-8">',
+        '<meta http-equiv="Content-Security-Policy" content="%s">' % esc(chinh_sach),
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',
+        '<title>Tải IPA lên</title>',
+        '<meta name="robots" content="noindex, nofollow">',
+        '<meta name="referrer" content="no-referrer">',
+        '<meta name="format-detection" content="telephone=no">',
+        '<style>%s\n%s</style>' % (_mau("kieu.css"), _mau("tai-len.css")),
+        '</head>',
+        '<body>',
+    ]
+    return ("\n".join(dau) + "\n" + _mau("tai-len.html")
+            + "\n<script>%s</script>\n<script>%s</script>\n</body>\n</html>\n" % (doan_cau_hinh, doan_chinh))
+
+
 def ma_noi_dung(thu_muc):
     """Mã băm của toàn bộ nội dung trang: nội dung không đổi thì mã không đổi."""
     thu_muc = Path(thu_muc)
@@ -1272,10 +1350,13 @@ def ma_noi_dung(thu_muc):
     return bam.hexdigest()[:24]
 
 
-def dung_trang(cac_ung_dung, site, cau_hinh, kho, dich, gh=None, ten_mien=None):
+def dung_trang(cac_ung_dung, site, cau_hinh, kho, dich, gh=None, ten_mien=None,
+               gioi_han_tep=None, tai_len_html=None):
     """Ghi toàn bộ trang web vào thư mục dich.
 
     ten_mien: tên miền riêng đang gắn với trang (nếu có), để giữ lại file CNAME.
+    gioi_han_tep: cỡ lớn nhất của một file IPA được chép vào trang (None = không giới hạn từng file).
+    tai_len_html: nội dung trang tải lên (None = không tạo trang đó).
     Trả về (số byte IPA đã chép vào trang, mã của lần dựng này).
     """
     dich = Path(dich)
@@ -1306,9 +1387,10 @@ def dung_trang(cac_ung_dung, site, cau_hinh, kho, dich, gh=None, ten_mien=None):
             m["url_ipa"] = url_ascii(a["browser_download_url"])
             if (cau_hinh.get("ipa_trong_trang") and m["la_moi_nhat"] and gh is not None
                     and isinstance(a.get("size"), int)):
-                if a["size"] > GIOI_HAN_TEP_GIT:
-                    canh_bao("%s nặng %s, quá mức GitHub cho phép chép vào trang (dưới 95 MB). "
-                             "Dùng link Releases thay thế." % (a.get("name"), dung_luong(a["size"])))
+                if gioi_han_tep is not None and a["size"] > gioi_han_tep:
+                    canh_bao("%s nặng %s, quá mức %s của cách đăng trang hiện tại nên không chép vào trang, "
+                             "dùng link Releases thay thế. Muốn chép file lớn hơn: xem mục “File lớn” trong README."
+                             % (a.get("name"), dung_luong(a["size"]), dung_luong(gioi_han_tep)))
                 elif da_chep + a["size"] <= GIOI_HAN_TRANG:
                     ten_tep = lam_duong_dan(re.sub(r"(?i)\.ipa$", "", a.get("name") or "app"), "app") + ".ipa"
                     try:
@@ -1344,6 +1426,9 @@ def dung_trang(cac_ung_dung, site, cau_hinh, kho, dich, gh=None, ten_mien=None):
 
     (dich / "index.html").write_text(trang_danh_sach(cac_ung_dung, cau_hinh), encoding="utf-8")
     (dich / "404.html").write_text(trang_404(cau_hinh, site), encoding="utf-8")
+    if tai_len_html:
+        (dich / "tai-len").mkdir()
+        (dich / "tai-len" / "index.html").write_text(tai_len_html, encoding="utf-8")
     (dich / ".nojekyll").write_bytes(b"")       # bảo GitHub Pages đưa file lên nguyên trạng
     if ten_mien:
         # GitHub lưu tên miền riêng trong file CNAME của nhánh; thiếu file này là mất tên miền
@@ -1418,12 +1503,17 @@ HUONG_DAN_BAT_PAGES = ("Vào **Settings** của repo, chọn **Pages**. Ở mụ
                        "Sau đó vào tab **Actions**, chọn **Tạo link tải IPA**, bấm **Run workflow**.")
 
 
-def khoi_ghi_chu(cac_muc, site, tinh_trang, url_lan_chay=None):
+GOI_Y_MOI_TRUONG = ("Nếu lỗi ghi “not allowed to deploy to github-pages”: vào **Settings**, **Environments**, "
+                    "**github-pages**, mục **Deployment branches and tags**, thêm nhánh chính (main).")
+
+
+def khoi_ghi_chu(cac_muc, site, tinh_trang, url_lan_chay=None, goi_y=None):
     """Đoạn chữ chèn vào mô tả của một release. cac_muc: các IPA trong release đó."""
     d = ["### Link tải cho iPhone, iPad", ""]
     if tinh_trang == "loi":
         d.append("Đăng trang bị lỗi nên link chưa cập nhật."
-                 + (" Xem chi tiết: %s" % url_lan_chay if url_lan_chay else ""))
+                 + (" Xem chi tiết: %s" % url_lan_chay if url_lan_chay else "")
+                 + (" " + goi_y if goi_y else ""))
         return "\n".join(d)
     if tinh_trang == "tat":
         d.append("Chưa tạo được link vì GitHub Pages chưa bật. " + HUONG_DAN_BAT_PAGES)
@@ -1501,6 +1591,71 @@ def nhom_theo_release(muc):
     return theo_rl
 
 
+def lap_ke_hoach(muc, cac_release, site, ket_qua):
+    """Đoạn link mỗi release cần mang: {id release (chuỗi): đoạn chữ}. Đoạn rỗng nghĩa là gỡ đoạn cũ."""
+    theo_rl = nhom_theo_release(muc)
+    than_cu = {str(rl.get("id")): (rl.get("body") or "") for rl in cac_release}
+    ke_hoach = {}
+    for rid, cac_muc in theo_rl.items():
+        if ket_qua == "cho":
+            # Trang mới chưa lên nhưng trang cũ vẫn chạy: release nào đã có đúng link thì để yên,
+            # chỉ release mới hoặc vừa đổi mới kèm lời nhắc chờ.
+            binh_thuong = khoi_ghi_chu(cac_muc, site, "bat")
+            cu = than_cu.get(rid, "")
+            ke_hoach[rid] = binh_thuong if ghep_ghi_chu(cu, binh_thuong) == cu \
+                else khoi_ghi_chu(cac_muc, site, "cho")
+        else:
+            ke_hoach[rid] = khoi_ghi_chu(cac_muc, site, ket_qua)
+    # release không còn file .ipa nào mà vẫn mang đoạn link cũ: gỡ đoạn đó đi
+    for rl in cac_release:
+        rid = str(rl.get("id"))
+        if not rl.get("draft") and rid not in ke_hoach and DAU_KHOI in (rl.get("body") or ""):
+            ke_hoach[rid] = ""
+    return ke_hoach
+
+
+def chi_phan_doi(ke_hoach, cac_release):
+    """Giữ lại những release mà mô tả hiện tại chưa đúng với kế hoạch."""
+    than_cu = {str(rl.get("id")): (rl.get("body") or "") for rl in cac_release}
+    con = {}
+    for rid, khoi in ke_hoach.items():
+        cu = than_cu.get(rid, "")
+        moi = go_ghi_chu(cu) if khoi == "" else ghep_ghi_chu(cu, khoi)
+        if moi != cu:
+            con[rid] = khoi
+    return con
+
+
+def ma_hoa_ke_hoach(ke_hoach, toi_da=100000):
+    """Nén kế hoạch thành một dòng chữ để chuyển sang bước đăng trang của workflow.
+
+    Một biến môi trường Linux chứa được khoảng 128 KB, nên nếu dài quá thì bớt dần các release
+    ở cuối (chúng sẽ được ghi ở lượt chạy sau).
+    """
+    ghi = dict(ke_hoach.get("ghi") or {})
+    while True:
+        goi = dict(ke_hoach, ghi=ghi)
+        ma = base64.b64encode(zlib.compress(
+            json.dumps(goi, ensure_ascii=False, sort_keys=True).encode("utf-8"), 9)).decode("ascii")
+        if len(ma) <= toi_da or not ghi:
+            return ma
+        for rid in sorted(ghi)[-max(1, len(ghi) // 4):]:
+            del ghi[rid]
+
+
+def giai_ma_ke_hoach(chuoi):
+    if not chuoi or not str(chuoi).strip():
+        return None
+    try:
+        kq = json.loads(zlib.decompress(base64.b64decode(str(chuoi).strip())).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(kq, dict) or not isinstance(kq.get("ghi"), dict):
+        return None
+    kq["ghi"] = {str(k): v for k, v in kq["ghi"].items() if isinstance(v, str)}
+    return kq
+
+
 def cap_nhat_release(gh, cac_release, khoi_theo_id, giu_link_cu=False):
     """Ghi (hoặc sửa) đoạn link trong mô tả các release. Trả về số release đã sửa.
 
@@ -1574,7 +1729,8 @@ def lenh_tao(dich):
     xac_thuc = tham_so_xac_thuc(token, url_git, may_chu)
 
     _ma, tt_repo = gh.goi("GET", "/repos/%s" % gh.repo)
-    rieng_tu = bool(isinstance(tt_repo, dict) and tt_repo.get("private"))
+    tt_repo = tt_repo if isinstance(tt_repo, dict) else {}
+    rieng_tu = bool(tt_repo.get("private"))
 
     # ---- 1. đọc IPA ----
     kho = Kho(GOC / "_kho")
@@ -1586,13 +1742,26 @@ def lenh_tao(dich):
     tinh_trang, tu_pages, ten_mien = trang_thai_pages(gh)
     ghi_log("GitHub Pages: %s." % {
         "bat": "đang bật, lấy trang từ nhánh %s" % NHANH_TRANG,
+        "actions": "đang bật, nhận trang do GitHub Actions đăng lên",
         "sai-nguon": "đang bật nhưng lấy trang từ chỗ khác",
         "tat": "chưa bật",
         "khong-ro": "không hỏi được cấu hình, sẽ kiểm tra bằng cách mở trang",
     }[tinh_trang])
+    kieu_actions = tinh_trang == "actions"
     site = dia_chi_trang(gh, tu_pages)
     cac_ung_dung = xep_ung_dung(muc, cau_hinh)
-    da_chep, ma_ban_dung = dung_trang(cac_ung_dung, site, cau_hinh, kho, dich, gh, ten_mien)
+    tai_len_html = None
+    if cau_hinh.get("trang_tai_len"):
+        chu, _, ten_repo = gh.repo.partition("/")
+        tai_len_html = trang_tai_len({
+            "repo": gh.repo, "chu": chu, "ten": ten_repo,
+            "api": gh.api, "may_chu": may_chu.rstrip("/"), "site": site,
+            "khuc": int(_so_thuc_tu_bien("TAI_IPA_KHUC", KHUC_TAI_LEN)), "giay_khuc": 12, "toi_da": TAI_LEN_TOI_DA,
+            "tep_nhan": "tai-len.yml",
+        })
+    da_chep, ma_ban_dung = dung_trang(
+        cac_ung_dung, site, cau_hinh, kho, dich, gh, ten_mien,
+        gioi_han_tep=None if kieu_actions else GIOI_HAN_TEP_GIT, tai_len_html=tai_len_html)
     ghi_log("Đã dựng trang: %d ứng dụng, %d file IPA. Địa chỉ: %s" % (
         len(cac_ung_dung), len([m for m in muc if m["tt"].get("ok")]), site))
 
@@ -1603,6 +1772,9 @@ def lenh_tao(dich):
     da_len = doc_dau_vet(url_kiem) == ma_ban_dung
     if da_len:
         ghi_log("Trang web không có gì đổi, giữ nguyên.")
+        ket_qua = "bat"
+    elif kieu_actions:
+        ket_qua = "giao"        # phần còn lại do các bước sau của workflow làm
     else:
         try:
             day_nhanh_trang(dich, url_git, xac_thuc)
@@ -1618,41 +1790,31 @@ def lenh_tao(dich):
                 da_len = cho_trang_len(gh, url_kiem, ma_ban_dung, toi_da)
             if da_len:
                 ghi_log("Trang đã lên.")
-    if da_len:
-        ket_qua = "bat"
-    elif loi_day is not None:
-        ket_qua = "loi"
-    elif tinh_trang in ("tat", "sai-nguon"):
-        ket_qua = tinh_trang
-    else:
-        ket_qua = "cho"
+        if da_len:
+            ket_qua = "bat"
+        elif loi_day is not None:
+            ket_qua = "loi"
+        elif tinh_trang in ("tat", "sai-nguon"):
+            ket_qua = tinh_trang
+        else:
+            ket_qua = "cho"
 
     # ---- 4. ghi link vào mô tả các release ----
-    theo_rl = nhom_theo_release(muc)
-    if ket_qua == "loi":
-        loi = khoi_ghi_chu([], site, "loi", _url_lan_chay())
-        da_sua = cap_nhat_release(gh, cac_release, {rid: loi for rid in theo_rl}, giu_link_cu=True)
+    if ket_qua == "giao":
+        ke_hoach = chi_phan_doi(lap_ke_hoach(muc, cac_release, site, "bat"), cac_release)
+        _ghi_tep_bien("GITHUB_OUTPUT", "kieu=actions\nghi_chu=%s\n"
+                      % ma_hoa_ke_hoach({"site": site, "ma": ma_ban_dung, "ghi": ke_hoach}))
+        ghi_log("Trang sẽ được đăng bằng GitHub Actions ở bước tiếp theo, link ghi sau khi đăng xong.")
     else:
-        than_cu = {str(rl.get("id")): (rl.get("body") or "") for rl in cac_release}
-        ke_hoach = {}
-        for rid, cac_muc in theo_rl.items():
-            if ket_qua == "cho":
-                # Trang mới chưa lên nhưng trang cũ vẫn chạy: release nào đã có đúng link thì để yên,
-                # chỉ release mới hoặc vừa đổi mới kèm lời nhắc chờ.
-                binh_thuong = khoi_ghi_chu(cac_muc, site, "bat")
-                cu = than_cu.get(rid, "")
-                ke_hoach[rid] = binh_thuong if ghep_ghi_chu(cu, binh_thuong) == cu \
-                    else khoi_ghi_chu(cac_muc, site, "cho")
-            else:
-                ke_hoach[rid] = khoi_ghi_chu(cac_muc, site, ket_qua)
-        # release không còn file .ipa nào mà vẫn mang đoạn link cũ: gỡ đoạn đó đi
-        for rl in cac_release:
-            rid = str(rl.get("id"))
-            if not rl.get("draft") and rid not in ke_hoach and DAU_KHOI in (rl.get("body") or ""):
-                ke_hoach[rid] = ""
-        da_sua = cap_nhat_release(gh, cac_release, ke_hoach)
-    if da_sua:
-        ghi_log("Đã cập nhật phần mô tả của %d release." % da_sua)
+        _ghi_tep_bien("GITHUB_OUTPUT", "kieu=nhanh\n")
+        if ket_qua == "loi":
+            theo_rl = nhom_theo_release(muc)
+            loi = khoi_ghi_chu([], site, "loi", _url_lan_chay())
+            da_sua = cap_nhat_release(gh, cac_release, {rid: loi for rid in theo_rl}, giu_link_cu=True)
+        else:
+            da_sua = cap_nhat_release(gh, cac_release, lap_ke_hoach(muc, cac_release, site, ket_qua))
+        if da_sua:
+            ghi_log("Đã cập nhật phần mô tả của %d release." % da_sua)
 
     # ---- tóm tắt hiện trong tab Actions ----
     tom = ["## Link tải IPA", ""]
@@ -1660,6 +1822,8 @@ def lenh_tao(dich):
         tom += ["**Không đẩy được trang lên nhánh %s.** Lỗi: %s" % (NHANH_TRANG, md(loi_day)), ""]
         print("::error::Không đẩy được trang lên nhánh %s: %s" % (NHANH_TRANG, str(loi_day).replace("\n", " ")),
               flush=True)
+    elif ket_qua == "giao":
+        tom += ["Trang được đăng bằng GitHub Actions ở bước **Đăng trang**. " + GOI_Y_MOI_TRUONG, ""]
     elif ket_qua == "tat":
         tom += ["**GitHub Pages chưa bật nên link chưa chạy.** " + HUONG_DAN_BAT_PAGES, ""]
         canh_bao("GitHub Pages chưa bật: vào Settings, Pages, chọn Deploy from a branch, nhánh gh-pages, "
@@ -1685,6 +1849,8 @@ def lenh_tao(dich):
                                                site, u["duong_dan"]))
     else:
         tom.append("Chưa có file .ipa nào trong mục Releases. Trang danh sách: %s" % site)
+    if tai_len_html:
+        tom += ["", "Trang tải lên: %stai-len/" % site]
     hong = [m for m in muc if not m["tt"].get("ok")]
     if hong:
         tom += ["", "Không tạo được link cho:"]
@@ -1699,18 +1865,48 @@ def lenh_tao(dich):
     return 1 if ket_qua == "loi" else 0
 
 
+def lenh_ghi(bi_loi):
+    """Chạy sau bước deploy-pages (chỉ khi Pages nhận trang từ GitHub Actions): ghi link vào các release."""
+    gh, _token, _may_chu, _url_git = _moi_truong()
+    ke_hoach = giai_ma_ke_hoach(os.environ.get("GHI_CHU"))
+    if ke_hoach is None:
+        canh_bao("Không nhận được danh sách link cần ghi. Bấm Run workflow để chạy lại.")
+        return 0
+    cac_release = gh.lay_het("/repos/%s/releases" % gh.repo)
+    site = str(ke_hoach.get("site") or "")
+    if bi_loi:
+        loi = khoi_ghi_chu([], site, "loi", _url_lan_chay(), GOI_Y_MOI_TRUONG)
+        da_sua = cap_nhat_release(gh, cac_release, {rid: loi for rid, khoi in ke_hoach["ghi"].items() if khoi},
+                                  giu_link_cu=True)
+    else:
+        url_kiem = (os.environ.get("TAI_IPA_URL_KIEM") or site).rstrip("/") + "/"
+        toi_da = min(_so_thuc_tu_bien("TAI_IPA_CHO_TOI_DA", CHO_TRANG_LEN), 120.0)
+        if cho_trang_len(gh, url_kiem, str(ke_hoach.get("ma") or ""), toi_da, duoc_nhac=False):
+            ghi_log("Trang đã lên.")
+        else:
+            canh_bao("Chưa thấy trang mới sau %d giây. Link vẫn được ghi, thường vài phút nữa sẽ mở được."
+                     % int(toi_da))
+        da_sua = cap_nhat_release(gh, cac_release, ke_hoach["ghi"])
+    ghi_log("Đã cập nhật phần mô tả của %d release." % da_sua)
+    return 0
+
+
 def main():
     ph = argparse.ArgumentParser(description="Tạo link cài đặt cho IPA trong mục Releases.")
     con = ph.add_subparsers(dest="lenh")
     p_tao = con.add_parser("tao", help="đọc IPA, dựng trang, đăng trang và ghi link")
     p_tao.add_argument("--ra", default=str(GOC / "_site"), help="thư mục dựng trang (mặc định _site)")
+    p_ghi = con.add_parser("ghi", help="ghi link vào các release sau khi GitHub Actions đăng trang xong")
+    p_ghi.add_argument("--loi", action="store_true", help="báo là bước đăng trang bị lỗi")
     a = ph.parse_args()
-    if a.lenh == "tao":
-        try:
+    try:
+        if a.lenh == "tao":
             return lenh_tao(a.ra)
-        except LoiGitHub as e:
-            print("::error::%s" % e, flush=True)
-            return 1
+        if a.lenh == "ghi":
+            return lenh_ghi(a.loi)
+    except LoiGitHub as e:
+        print("::error::%s" % e, flush=True)
+        return 1
     ph.print_help()
     return 2
 
